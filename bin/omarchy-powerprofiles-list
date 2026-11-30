@@ -8,8 +8,31 @@ if [[ ${1:-} != "" && ${1:-} != "--active-state" ]]; then
   exit 1
 fi
 
+with_state="${1:+1}"
+
+# Fast path: single D-Bus GetAll via busctl (~15ms) avoids Python startup (~500ms)
+# in powerprofilesctl on low-power CPUs. Falls back to powerprofilesctl if unavailable.
+if command -v busctl >/dev/null 2>&1 && command -v jq >/dev/null 2>&1; then
+  for svc in org.freedesktop.UPower.PowerProfiles net.hadess.PowerProfiles; do
+    obj="/${svc//./\/}"
+    if raw=$(busctl --json=short call "$svc" "$obj" org.freedesktop.DBus.Properties GetAll s "$svc" 2>/dev/null) && [[ -n $raw ]]; then
+      if out=$(printf '%s\n' "$raw" | jq -r --arg ws "$with_state" '
+        .data[0] as $p
+        | ($p.ActiveProfile.data // "") as $active
+        | ($p.Profiles.data // [])[]
+        | .Profile.data as $name
+        | select($name != null and $name != "")
+        | if $ws == "1" then "\($name)\t\(if $name == $active then 1 else 0 end)" else $name end
+      ' 2>/dev/null) && [[ -n $out ]]; then
+        printf '%s\n' "$out"
+        exit 0
+      fi
+    fi
+  done
+fi
+
 powerprofilesctl list 2>/dev/null |
-  awk -v with_state="${1:+1}" '/^\s*[* ]\s*[a-zA-Z0-9-]+:$/ {
+  awk -v with_state="$with_state" '/^\s*[* ]\s*[a-zA-Z0-9-]+:$/ {
     active = ($1 == "*") ? 1 : 0
     gsub(/^[*[:space:]]+|:$/, "")
     print $0 (with_state ? "\t" active : "")
