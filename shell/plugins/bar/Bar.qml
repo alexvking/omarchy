@@ -1867,14 +1867,15 @@ Item {
     readonly property bool dragActive: (root.barDragSource !== null && root.sameWindow(root.barDragWindow, barWindow)) ||
       (root.barMoveActive && root.sameWindow(root.barMoveWindow, barWindow))
 
-    // Parked by its whole thickness, so none of it stays on screen however
-    // thick a notch floor makes it.
+    // Park completely off-screen when hidden OR under a fullscreen window so the
+    // compositor skips the bar entirely and fullscreen direct_scanout can engage.
+    readonly property bool parkedOffscreen: root.barHidden || underFullscreen
     // qmllint disable unresolved-type
     margins {
-      top: root.barHidden && barWindow.surfaceEdge === "top" ? -barWindow.surfaceThickness : 0
-      bottom: root.barHidden && barWindow.surfaceEdge === "bottom" ? -barWindow.surfaceThickness : 0
-      left: root.barHidden && barWindow.surfaceEdge === "left" ? -barWindow.surfaceThickness : 0
-      right: root.barHidden && barWindow.surfaceEdge === "right" ? -barWindow.surfaceThickness : 0
+      top: barWindow.parkedOffscreen && barWindow.surfaceEdge === "top" ? -barWindow.surfaceThickness : 0
+      bottom: barWindow.parkedOffscreen && barWindow.surfaceEdge === "bottom" ? -barWindow.surfaceThickness : 0
+      left: barWindow.parkedOffscreen && barWindow.surfaceEdge === "left" ? -barWindow.surfaceThickness : 0
+      right: barWindow.parkedOffscreen && barWindow.surfaceEdge === "right" ? -barWindow.surfaceThickness : 0
     }
     // qmllint enable unresolved-type
 

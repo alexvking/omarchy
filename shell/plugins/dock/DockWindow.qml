@@ -368,8 +368,22 @@ PanelWindow {
     right: window.position !== "left"
   }
 
-  implicitWidth: window.vertical ? window.gap + window.slotSize + window.popupRoom + window.submenuRoom : 0
-  implicitHeight: window.vertical ? 0 : window.gap + window.slotSize + window.popupRoom
+  // While auto-hidden and finished tucking, shrink the layer surface to the
+  // thin edgeTrigger strip (overlapping 0% of tiled/floating windows). Expands
+  // seamlessly on hover while body slides into view.
+  readonly property bool compactTrigger: window.shown && window.tucked && body.tuck >= window.slotSize + window.gap - 1
+  implicitWidth: window.vertical ? (compactTrigger ? edgeTrigger.depth : window.gap + window.slotSize + window.popupRoom + window.submenuRoom) : 0
+  implicitHeight: window.vertical ? 0 : (compactTrigger ? edgeTrigger.depth : window.gap + window.slotSize + window.popupRoom)
+
+  // Slide off-screen on tiling and fullscreen workspaces (when !window.shown)
+  // so the hidden dock surface causes zero compositor overdraw while staying warm.
+  readonly property int parkDistance: window.vertical ? implicitWidth : implicitHeight
+  margins {
+    top: !window.shown && window.position === "top" ? -window.parkDistance : 0
+    bottom: !window.shown && window.position === "bottom" ? -window.parkDistance : 0
+    left: !window.shown && window.position === "left" ? -window.parkDistance : 0
+    right: !window.shown && window.position === "right" ? -window.parkDistance : 0
+  }
 
   mask: Region {
     item: window.contentShown ? body : null

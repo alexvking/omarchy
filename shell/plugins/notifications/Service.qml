@@ -1564,7 +1564,7 @@ Item {
       required property var modelData
       screen: modelData
       readonly property bool showingNotifications: service.showsOn(String(modelData.name))
-      readonly property var margins: service.marginsFor(String(modelData.name))
+      readonly property var edgeMargins: service.marginsFor(String(modelData.name))
       readonly property int maxCardWidth: Math.min(service.maxNotificationWidth,
           Math.max(service.notificationWidth, Math.round(screen.width * 0.6)))
       readonly property bool stepAside: service.fullscreenOn(String(modelData.name))
@@ -1581,8 +1581,11 @@ Item {
       exclusionMode: ExclusionMode.Ignore
 
       // Constant width and full height, so the buffer is allocated once.
+      // Slide off-screen when no toast is showing so an empty WlrLayer.Overlay
+      // does not cause GPU overdraw over tiled windows or block direct scanout.
       anchors { top: true; bottom: true; right: true }
       implicitWidth: clipper.width + Style.space(10)
+      margins.right: !hasSomethingToShow ? -implicitWidth : 0
 
       mask: Region { item: surface.showingNotifications ? deck : null }
 
@@ -1598,17 +1601,17 @@ Item {
         visible: surface.showingNotifications
         anchors.right: parent.right
         anchors.top: parent.top
-        anchors.topMargin: surface.margins.top
+        anchors.topMargin: surface.edgeMargins.top
         // Room for the arrival's scale animation, and the gap from the edge.
         readonly property int motionInset: Style.spacing.sm
-        width: surface.maxCardWidth + motionInset + surface.margins.right
+        width: surface.maxCardWidth + motionInset + surface.edgeMargins.right
         height: deck.y + deck.height + motionInset
         clip: true
 
         Item {
           id: deck
           anchors.right: parent.right
-          anchors.rightMargin: surface.margins.right
+          anchors.rightMargin: surface.edgeMargins.right
           width: service.layout.width
           height: service.deckHeight
 
