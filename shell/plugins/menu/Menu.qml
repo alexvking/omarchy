@@ -868,7 +868,10 @@ Item {
     root.selectedIndex = 0
     root.cursorActive = root.mode !== "input"
     root.disarmPointer()
-    if (!root.dmenuActive && root.filterText.trim()) root.loadProvidersForSearch()
+    if (!root.dmenuActive && root.filterText.trim()) {
+      root.loadProvidersForSearch()
+      if (!root.fullGuardsEvaluated || (Date.now() - root.lastFullGuardsMs) > 15000) root.evaluateGuards("")
+    }
     root.rebuildDisplay()
   }
 
@@ -888,6 +891,7 @@ Item {
     if (fromPointer && fromPointer.x !== undefined) root.selectUnderPointer(fromPointer)
     root.invalidateVolatileProvider(id)
     root.loadProviderForMenu(id)
+    root.evaluateGuards(id)
   }
 
   function goBack() {
@@ -1012,6 +1016,7 @@ Item {
   }
 
   function cancel() {
+    guardEvalTimer.stop()
     if (root.dmenuActive) root.finishRequest(null)
     opened = false
     filterText = ""
@@ -1031,14 +1036,16 @@ Item {
     selectedIndex = 0
     cursorActive = true
     root.disarmPointer()
-    root.evaluateGuards()
     opened = true
     rebuildDisplay()
     invalidateVolatileProvider(activeMenu)
     loadProviderForMenu(activeMenu)
-    // The shell may start before first-install packages have finished placing
-    // their icons. Refresh here even when the desktop entry list did not change.
-    if (root.appLibrary) root.appLibrary.refreshIcons()
+    // Defer guard subprocess batch past first-frame map/render so it never
+    // starves the compositor or QML UI thread on low-core-count laptops.
+    guardEvalTimer.restart()
+    // DesktopEntries.applications already triggers iconIndexDebounce on installs;
+    // only check fallback icons when entering the apps view.
+    if (activeMenu === "apps" && root.appLibrary) root.appLibrary.refreshIcons()
 
     Qt.callLater(function() { filterInput.forceActiveFocus() })
   }
@@ -1388,51 +1395,84 @@ Item {
   property var checkedResults: ({})    // id → true|false (show ✓)
   property var disabledResults: ({})   // id → true|false (dim, skip cursor)
   property bool guardsPending: false
+  property string guardsPendingScope: ""
+  property bool fullGuardsEvaluated: false
+  property double lastFullGuardsMs: 0
 
-  function evaluateGuards() {
-    // Process ignores a command change while it is running, and `collected`
-    // belongs to the run in flight, so a second evaluation cannot overwrite
-    // the first: it would throw away the lines already read and never start.
-    // The surviving tail then lands as the whole answer, and every id lost
-    // with it goes back to showing, since a `when:` only hides on an explicit
-    // false. Wait for the run in flight and evaluate once it lands instead.
+  function scopeIdsForMenu(menuId) {
+    if (!menuId) return null
+    var scope = ({})
+    var ids = Object.keys(root.items || {})
+    for (var i = 0; i < ids.length; i++) {
+      var id = ids[i]
+      var entry = root.items[id]
+      if (!entry) continue
+      if (menuId === "root") {
+        if (entry.parent === "root") scope[id] = true
+      } else {
+        if (id === menuId || root.isDescendantOf(id, menuId)) scope[id] = true
+      }
+    }
+    return scope
+  }
+
+  function evaluateGuards(scopeMenuId) {
+    var requestedScope = (typeof scopeMenuId === "string" && scopeMenuId && root.fullGuardsEvaluated)
+      ? scopeMenuId : ""
+
     if (guardProc.running) {
       root.guardsPending = true
+      // Full evaluation always supersedes a narrower queued scope.
+      if (!requestedScope) root.guardsPendingScope = ""
+      else if (root.guardsPendingScope !== "") root.guardsPendingScope = requestedScope
       return
     }
     root.guardsPending = false
 
-    var script = MenuModel.guardScript(root.items)
+    var scopeIds = requestedScope ? root.scopeIdsForMenu(requestedScope) : null
+    var script = MenuModel.guardScript(root.items, scopeIds)
     if (!script) {
-      root.whenResults = ({})
-      root.checkedResults = ({})
-      root.disabledResults = ({})
+      if (!requestedScope) {
+        root.whenResults = ({})
+        root.checkedResults = ({})
+        root.disabledResults = ({})
+        root.fullGuardsEvaluated = true
+        root.lastFullGuardsMs = Date.now()
+      }
       return
     }
     guardProc.collected = ""
-    guardProc.command = ["bash", "-lc", script]
+    guardProc.isScoped = !!requestedScope
+    guardProc.command = ["bash", "-c", script]
     guardProc.running = true
+  }
+
+  Timer {
+    id: guardEvalTimer
+    interval: 180
+    onTriggered: if (root.opened) root.evaluateGuards(root.fullGuardsEvaluated ? root.activeMenu : "")
   }
 
   Process {
     id: guardProc
     property string collected: ""
+    property bool isScoped: false
     stdout: SplitParser {
       onRead: function(data) { guardProc.collected += data + "\n" }
     }
     onExited: function(exitCode, exitStatus) {
-      // A batch that was killed rather than finished has only told us about
-      // the rows it reached, and a row whose `when:` went unanswered shows.
-      // Keep the last complete set rather than let a half-read one through.
-      // A signal leaves the exit code at 0, so the status is what tells us.
       if (exitCode !== 0 || exitStatus !== 0) {
-        if (root.guardsPending) Qt.callLater(function() { root.evaluateGuards() })
+        if (root.guardsPending) {
+          var retryScope = root.guardsPendingScope
+          root.guardsPendingScope = ""
+          Qt.callLater(function() { root.evaluateGuards(retryScope) })
+        }
         return
       }
 
-      var nextWhen = ({})
-      var nextChecked = ({})
-      var nextDisabled = ({})
+      var nextWhen = guardProc.isScoped ? Object.assign({}, root.whenResults) : ({})
+      var nextChecked = guardProc.isScoped ? Object.assign({}, root.checkedResults) : ({})
+      var nextDisabled = guardProc.isScoped ? Object.assign({}, root.disabledResults) : ({})
       var lines = guardProc.collected.split("\n")
       for (var i = 0; i < lines.length; i++) {
         var line = lines[i].trim()
@@ -1452,10 +1492,16 @@ Item {
       root.whenResults = nextWhen
       root.checkedResults = nextChecked
       root.disabledResults = nextDisabled
+      if (!guardProc.isScoped) {
+        root.fullGuardsEvaluated = true
+        root.lastFullGuardsMs = Date.now()
+      }
       if (root.opened) root.rebuildDisplay()
-      // Run the evaluation that had to stand aside. Deferred by a turn so the
-      // process is settled before its command is set again.
-      if (root.guardsPending) Qt.callLater(function() { root.evaluateGuards() })
+      if (root.guardsPending) {
+        var nextScope = root.guardsPendingScope
+        root.guardsPendingScope = ""
+        Qt.callLater(function() { root.evaluateGuards(nextScope) })
+      }
     }
   }
   OverlayWindow {

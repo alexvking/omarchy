@@ -27,6 +27,8 @@ Item {
   // whenever the app list changes, so newly installed apps get their icon live.
   property var iconIndex: ({})
   property var pendingIconIndex: ({})
+  property bool hasIconIndex: false
+  property double lastIconScanMs: 0
   property bool iconRescanQueued: false
   property bool desktopEntryRescanQueued: false
 
@@ -111,9 +113,13 @@ Item {
   // their icons; consumers call this when they open so icons appear live.
   // A request during a scan queues one more, since the running scan may have
   // listed icons before they changed.
-  function refreshIcons() {
-    if (iconIndexScan.running) root.iconRescanQueued = true
-    else iconIndexScan.running = true
+  function refreshIcons(force) {
+    if (iconIndexScan.running) {
+      if (force) root.iconRescanQueued = true
+      return
+    }
+    if (!force && root.hasIconIndex && (Date.now() - root.lastIconScanMs) < 60000) return
+    iconIndexScan.running = true
   }
 
   function refreshDesktopEntries() {
@@ -336,6 +342,8 @@ Item {
     // newly found icons appear without rebuilding the list.
     onExited: {
       root.iconIndex = root.pendingIconIndex
+      root.hasIconIndex = true
+      root.lastIconScanMs = Date.now()
       if (root.iconRescanQueued) {
         root.iconRescanQueued = false
         running = true
