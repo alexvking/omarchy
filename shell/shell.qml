@@ -1043,7 +1043,17 @@ ShellRoot {
   function _syncServices() {
     if (!pluginRegistry || !pluginRegistry.installedPlugins) return
     var plugins = pluginRegistry.installedPlugins
-    for (var id in plugins) {
+    // Initialize omarchy.lock and trusted authentication services first so
+    // lock IPC and stranded-lock recovery become reachable before heavier
+    // background services run on cold start or crash relaunch.
+    var orderedIds = Object.keys(plugins)
+    orderedIds.sort(function(a, b) {
+      var aRank = a === "omarchy.lock" ? 0 : (shell.isAuthenticationService(plugins[a], a) ? 1 : 2)
+      var bRank = b === "omarchy.lock" ? 0 : (shell.isAuthenticationService(plugins[b], b) ? 1 : 2)
+      return aRank - bRank
+    })
+    for (var oi = 0; oi < orderedIds.length; oi++) {
+      var id = orderedIds[oi]
       var m = plugins[id]
       if (!m) continue
       if (!Array.isArray(m.kinds) || m.kinds.indexOf("service") === -1) continue

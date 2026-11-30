@@ -46,6 +46,7 @@ Item {
   property int fingerprintRetryBackoffMs: 0
   // Outputs the lock last saw, so only a display arriving counts as a wake.
   property int knownScreenCount: 0
+  property double lastScreenChangeMs: 0
   property bool previewVisible: false
   property string enteredPassword: ""
   property string pendingPassword: ""
@@ -98,7 +99,17 @@ Item {
     return realScreenCount() > 0
   }
 
-  function queueSessionLock() {
+  function queueSessionLock(immediate) {
+    // Acquire ext-session-lock immediately when screens are already settled
+    // (or during stranded-lock recovery). Only wait out screen stabilization
+    // after a recent display topology change or when no real output is present.
+    var screensSettled = hasRealScreen() && (Date.now() - lastScreenChangeMs) >= sessionLockStabilizeTimer.interval
+    if (immediate || screensSettled) {
+      sessionLockStabilizeTimer.stop()
+      requestSessionLock()
+      return
+    }
+
     pendingSessionLock = true
     if (!sessionLockStabilizeTimer.running) logEvent("lock-pending: screen-stabilizing")
     sessionLockStabilizeTimer.restart()
@@ -144,7 +155,7 @@ Item {
 
     strandedLock = false
     logEvent("lock-stranded: recovering")
-    beginLock()
+    beginLock(true)
   }
 
   function refreshBackground() {
@@ -222,7 +233,7 @@ Item {
     if (fingerprintPam.active) fingerprintPam.abort()
   }
 
-  function beginLock() {
+  function beginLock(immediate) {
     if (!passwordPamConfigured) {
       logEvent("lock-denied: missing-pam")
       return false
@@ -232,7 +243,7 @@ Item {
     lockRequested = true
     armBlankTimer()
     logEvent("lock-requested")
-    queueSessionLock()
+    queueSessionLock(!!immediate)
 
     Qt.callLater(function() {
       root.refreshBackground()
@@ -512,15 +523,15 @@ Item {
 
     WlSessionLockSurface {
       id: lockSurface
-      // Right-to-left languages read this window mirrored.
-      Binding { target: lockSurface.contentItem; property: "LayoutMirroring.enabled"; value: Commons.I18n.rightToLeft }
-      Binding { target: lockSurface.contentItem; property: "LayoutMirroring.childrenInherit"; value: true }
 
       color: Commons.Color.background
 
       LockView {
         id: lockView
         anchors.fill: parent
+        // Right-to-left languages read this window mirrored.
+        LayoutMirroring.enabled: Commons.I18n.rightToLeft
+        LayoutMirroring.childrenInherit: true
         readonly property var wallpaperRequest: root.lockWallpaperRequest(lockSurface.screen, width, height)
         backgroundPath: root.backgroundPath
         videoPosterPath: root.videoPosterPath
@@ -546,9 +557,6 @@ Item {
 
   PanelWindow {
     id: previewWindow
-    // Right-to-left languages read this window mirrored.
-    Binding { target: previewWindow.contentItem; property: "LayoutMirroring.enabled"; value: Commons.I18n.rightToLeft }
-    Binding { target: previewWindow.contentItem; property: "LayoutMirroring.childrenInherit"; value: true }
 
     visible: root.previewVisible
     anchors { top: true; bottom: true; left: true; right: true }
@@ -560,6 +568,9 @@ Item {
 
     LockView {
       anchors.fill: parent
+      // Right-to-left languages read this window mirrored.
+      LayoutMirroring.enabled: Commons.I18n.rightToLeft
+      LayoutMirroring.childrenInherit: true
       readonly property var wallpaperRequest: root.lockWallpaperRequest(previewWindow.screen, width, height)
       backgroundPath: root.backgroundPath
       videoPosterPath: root.videoPosterPath
@@ -915,6 +926,7 @@ Item {
   Connections {
     target: Quickshell
     function onScreensChanged() {
+      root.lastScreenChangeMs = Date.now()
       var screens = root.realScreenCount()
       if (screens > root.knownScreenCount) {
         root.resumeFingerprint()
@@ -933,6 +945,18 @@ Item {
     if (!lockRequested) return
     if (authenticatingPassword) idleBlankTimer.stop()
     else armBlankTimer()
+  }
+
+  // Keep the pre-cached lock wallpaper aligned with theme switches so the
+  // lock screen never has to decode a stale/uncached 4K image during lid close.
+  FileView {
+    path: root.stateHome + "/omarchy/current/theme.generation"
+    watchChanges: true
+    printErrors: false
+    onFileChanged: {
+      reload()
+      root.refreshBackground()
+    }
   }
 
   FileView {
@@ -1003,6 +1027,11 @@ Item {
 
     function hidePreview(): string {
       root.previewVisible = false
+      return "ok"
+    }
+
+    function refreshBackground(): string {
+      root.refreshBackground()
       return "ok"
     }
   }
