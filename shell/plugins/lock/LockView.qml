@@ -124,6 +124,9 @@ Item {
       id: wallpaper
       objectName: "lockWallpaper"
       anchors.fill: parent
+      // Rendered solely through MultiEffect below so the sharp unblurred
+      // wallpaper is never drawn underneath or flashed before blur is ready.
+      visible: false
       path: root.loadBackground ? (root.video ? root.videoPosterPath : root.backgroundPath) : ""
       version: root.backgroundVersion
       versionPrefix: root.backgroundVersionPrefix
@@ -141,11 +144,14 @@ Item {
     MultiEffect {
       anchors.fill: wallpaper
       source: wallpaper
+      visible: root.loadBackground && wallpaper.ready
       autoPaddingEnabled: false
-      blurEnabled: root.loadBackground && wallpaper.ready
+      blurEnabled: visible
       blur: 1.0
-      blurMax: 128
-      blurMultiplier: 1.25
+      // 64px frosted blur avoids the multi-pass 128px FBO stall on low-power
+      // iGPUs so ext-session-lock commits secure=true within the first frame.
+      blurMax: 64
+      blurMultiplier: 1.0
       contrast: -0.08
     }
 

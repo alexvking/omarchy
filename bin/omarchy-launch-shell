@@ -126,5 +126,11 @@ while true; do
   fi
 
   logger -t omarchy-shell "Omarchy shell exited with status $status; relaunching."
+  # If the compositor is holding an active/stranded session lock, relaunch
+  # immediately on the first two attempts instead of sitting behind Hyprland's
+  # lockdead failsafe screen for an extra second.
+  if (( attempts <= 2 )) && omarchy-hyprland-session-locked; then
+    continue
+  fi
   sleep 1
 done

@@ -11,7 +11,7 @@
 budget_cap_ms=12000
 lock_timeout_ms=1000
 status_timeout_ms=500
-poll_interval=0.1
+poll_interval=0.15
 
 # logind decides how long a delay inhibitor may hold the machine, and the
 # shipped drop-in only counts once logind has reloaded it, so ask rather than
@@ -92,6 +92,15 @@ lock_state() {
 }
 
 sync_clamshell() {
+  # Skip Hyprland IPC churn on undocked laptops with no clamshell toggle state;
+  # otherwise omarchy-hyprland-monitor-clamshell burns up to 400ms before we
+  # even start confirming the session lock is secure.
+  local toggles_dir="$HOME/.local/state/omarchy/toggles/hypr"
+  if ! omarchy-hw-external-monitors &&
+    [[ ! -f $toggles_dir/internal-monitor-clamshell.lua && ! -f $toggles_dir/internal-monitor-disable.lua ]]; then
+    return 0
+  fi
+
   # Lid transitions can temporarily stall Hyprland IPC. This is best-effort:
   # the lid binding and monitor watcher also reconcile clamshell state.
   timeout --kill-after=0.1s 0.4s \

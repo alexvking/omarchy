@@ -17,6 +17,14 @@
 # stays passwordless.
 if omarchy-hw-laptop-closed && ! omarchy-hw-external-monitors && ! omarchy-setup-security-passwordless-login --active; then
   omarchy-system-lock >/dev/null 2>&1 || true
+
+  # On an undocked laptop with no active clamshell/disable toggle files,
+  # omarchy-hyprland-monitor-clamshell is a no-op that only burns Hyprland IPC
+  # cycles while the lock and suspend inhibitor are racing PrepareForSleep.
+  toggles_dir="$HOME/.local/state/omarchy/toggles/hypr"
+  if [[ ! -f $toggles_dir/internal-monitor-clamshell.lua && ! -f $toggles_dir/internal-monitor-disable.lua ]]; then
+    exit 0
+  fi
 fi
 
 omarchy-hyprland-monitor-clamshell
