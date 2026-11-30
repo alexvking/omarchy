@@ -540,16 +540,59 @@ function guardPackageSnapshot() {
     + 'fi\n'
 }
 
-function guardHelpers() {
-  return 'declare -A __omarchy_pkgs=()\n'
-    + guardPackageSnapshot()
-    + 'for __omarchy_pkg in "${__omarchy_pkg_names[@]}"; do __omarchy_pkgs[$__omarchy_pkg]=1; done\n'
-    + '__omarchy_pkg_has() { [[ -n ${__omarchy_pkgs[$1]-} ]] && return 0; '
-    + '[[ $1 == *[\\<\\>=]* ]] && { pacman -Q "$1" &>/dev/null; return; }; return 1; }\n'
-    + 'omarchy-pkg-present() { local p; for p in "$@"; do __omarchy_pkg_has "$p" || return 1; done; return 0; }\n'
-    + 'omarchy-pkg-missing() { local p; for p in "$@"; do __omarchy_pkg_has "$p" || return 0; done; return 1; }\n'
-    + 'omarchy-cmd-present() { local c; for c in "$@"; do command -v "$c" &>/dev/null || return 1; done; return 0; }\n'
-    + 'omarchy-cmd-missing() { local c; for c in "$@"; do command -v "$c" &>/dev/null || return 0; done; return 1; }\n'
+// Static hardware predicates never change within a boot. Cache their exit
+// status once in $XDG_RUNTIME_DIR (tmpfs, cleared on reboot) to eliminate
+// ~25 redundant process forks on every menu open.
+function guardHardwareSnapshot() {
+  var probes = [
+    "omarchy-hw-laptop",
+    "omarchy-hw-x86",
+    "omarchy-hw-aarch64-apple",
+    "omarchy-hw-hybrid-gpu",
+    "omarchy-hw-dell-xps-haptic-touchpad",
+    "omarchy-hw-touchpad",
+    "omarchy-hw-touchscreen"
+  ]
+  var probeList = probes.join(" ")
+  var s = 'declare -A __omarchy_hw=()\n'
+    + '__omarchy_hw_cache=${XDG_RUNTIME_DIR:+$XDG_RUNTIME_DIR/omarchy-menu-hw-cache}\n'
+    + 'if [[ -n $__omarchy_hw_cache && -r $__omarchy_hw_cache ]]; then\n'
+    + '  while IFS=: read -r __k __v; do [[ -n $__k ]] && __omarchy_hw[$__k]=$__v; done <"$__omarchy_hw_cache"\n'
+    + 'else\n'
+    + '  for __p in ' + probeList + '; do\n'
+    + '    if command "$__p" >/dev/null 2>&1; then __omarchy_hw[$__p]=1; else __omarchy_hw[$__p]=0; fi\n'
+    + '  done\n'
+    + '  if [[ -n $__omarchy_hw_cache ]]; then\n'
+    + '    { for __k in "${!__omarchy_hw[@]}"; do printf "%s:%s\\n" "$__k" "${__omarchy_hw[$__k]}"; done >"$__omarchy_hw_cache.$$"'
+    + ' && mv -f -- "$__omarchy_hw_cache.$$" "$__omarchy_hw_cache"; } 2>/dev/null || rm -f -- "$__omarchy_hw_cache.$$" 2>/dev/null || :\n'
+    + '  fi\n'
+    + 'fi\n'
+  for (var i = 0; i < probes.length; i++) {
+    s += probes[i] + '() { [[ ${__omarchy_hw[' + probes[i] + ']-0} == 1 ]]; }\n'
+  }
+  return s
+}
+
+function guardHelpers(guards) {
+  var g = String(guards || "")
+  var out = ""
+  if (g.indexOf("omarchy-pkg-") >= 0) {
+    out += 'declare -A __omarchy_pkgs=()\n'
+      + guardPackageSnapshot()
+      + 'for __omarchy_pkg in "${__omarchy_pkg_names[@]}"; do __omarchy_pkgs[$__omarchy_pkg]=1; done\n'
+      + '__omarchy_pkg_has() { [[ -n ${__omarchy_pkgs[$1]-} ]] && return 0; '
+      + '[[ $1 == *[\\<\\>=]* ]] && { pacman -Q "$1" &>/dev/null; return; }; return 1; }\n'
+      + 'omarchy-pkg-present() { local p; for p in "$@"; do __omarchy_pkg_has "$p" || return 1; done; return 0; }\n'
+      + 'omarchy-pkg-missing() { local p; for p in "$@"; do __omarchy_pkg_has "$p" || return 0; done; return 1; }\n'
+  }
+  if (g.indexOf("omarchy-hw-") >= 0) {
+    out += guardHardwareSnapshot()
+  }
+  if (g.indexOf("omarchy-cmd-") >= 0) {
+    out += 'omarchy-cmd-present() { local c; for c in "$@"; do command -v "$c" &>/dev/null || return 1; done; return 0; }\n'
+      + 'omarchy-cmd-missing() { local c; for c in "$@"; do command -v "$c" &>/dev/null || return 0; done; return 1; }\n'
+  }
+  return out
 }
 
 // Substitute the captured answer into the expression rather than shadowing
@@ -582,7 +625,7 @@ function guardPrelude(guards) {
       + value + "=${" + value + "%\"${" + value + "##*[!$'\\n']}\"}\n"
   }
 
-  return start + guardHelpers() + collect
+  return start + guardHelpers(guards) + collect
 }
 
 function guardReaderSlot(index) {
@@ -607,7 +650,7 @@ function guardLine(id, tag, expression) {
 // a core, so running them side by side is where the time comes back. Eight
 // took the shipped menu's batch from ~400ms to ~160ms on a 32-thread desktop
 // (~195ms to ~55ms once the package set was cached); more stopped paying.
-var GUARD_GROUPS = 8
+var GUARD_GROUPS = 4
 
 // One bash script for every `when:`, `checked:` and `disabled:` in the menu,
 // reporting `<id>:<w|c|d>:<0|1>` per line. Speed is the whole point: the menu
@@ -624,11 +667,12 @@ var GUARD_GROUPS = 8
 // has left its remaining rows unanswered, and the menu keeps the last full
 // set only when the batch fails. So each group is waited for by pid, and the
 // batch's status is nonzero if any of them was.
-function guardScript(items) {
+function guardScript(items, scopeIds) {
   var lines = []
   var ids = Object.keys(items || {})
 
   for (var i = 0; i < ids.length; i++) {
+    if (scopeIds && !scopeIds[ids[i]]) continue
     var entry = items[ids[i]]
     if (!entry) continue
     if (entry.when) lines.push(guardLine(ids[i], "w", entry.when))
@@ -637,13 +681,18 @@ function guardScript(items) {
   }
   if (lines.length === 0) return ""
 
+  var joined = lines.join("")
+  if (lines.length <= 4) {
+    return guardPrelude(joined) + joined
+  }
+
   var groups = []
   for (var j = 0; j < lines.length; j++) {
     var group = j % GUARD_GROUPS
     groups[group] = (groups[group] || "") + lines[j]
   }
 
-  var script = guardPrelude(lines.join("")) + "__omarchy_groups=()\n"
+  var script = guardPrelude(joined) + "__omarchy_groups=()\n"
   for (var k = 0; k < groups.length; k++) script += "{\n" + groups[k] + "} &\n__omarchy_groups+=($!)\n"
   return script + "__omarchy_failed=0\n"
     + 'for __omarchy_group in "${__omarchy_groups[@]}"; do wait "$__omarchy_group" || __omarchy_failed=1; done\n'
